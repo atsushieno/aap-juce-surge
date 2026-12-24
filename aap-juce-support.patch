@@ -1,11 +1,11 @@
 diff --git a/libs/luajitlib/CMakeLists.txt b/libs/luajitlib/CMakeLists.txt
-index 83567e18..f5ab381b 100644
+index a69125d..f29bcf0 100644
 --- a/libs/luajitlib/CMakeLists.txt
 +++ b/libs/luajitlib/CMakeLists.txt
 @@ -50,8 +50,16 @@ endfunction()
  # Build LuaJIT if existing library is not found
  if(NOT EXISTS "${LUAJIT_LIBRARY}")
-   message(STATUS "Building LuaJIT at CMake time right now; configure with -DSURGE_SKIP_LUA=TRUE to disable")
+   message(STATUS "Building LuaJIT at CMake time right now; configure with -DSURGE_LUA_IMPL=puc to use PUC-Rio Lua instead, or -DSURGE_LUA_IMPL=none to disable Lua")
 +  # Check ANDROID before APPLE/UNIX as Android is also UNIX
 +  if(ANDROID)
 +    message(STATUS "Running ./build-android-luajit.sh \"${LUAJIT_BUILD_DIR}\" in ${CMAKE_CURRENT_LIST_DIR}")
@@ -22,7 +22,7 @@ index 83567e18..f5ab381b 100644
        COMMAND ./build-macos-luajit.sh "${LUAJIT_BUILD_DIR}"
 diff --git a/libs/luajitlib/build-android-luajit.sh b/libs/luajitlib/build-android-luajit.sh
 new file mode 100755
-index 00000000..80845a21
+index 0000000..c978f7f
 --- /dev/null
 +++ b/libs/luajitlib/build-android-luajit.sh
 @@ -0,0 +1,90 @@
@@ -101,7 +101,7 @@ index 00000000..80845a21
 +    RANLIB="${NDK_RANLIB}" \
 +    TARGET_SYS=Linux \
 +    TARGET_FLAGS="-fPIC" \
-+    CFLAGS="-fPIC" || error=1
++    CFLAGS="-fPIC -fvisibility=hidden" || error=1
 +
 +cp lib*a "${OD}" || error=1
 +cp *.h "${HD}" || error=1
@@ -116,7 +116,6 @@ index 00000000..80845a21
 +    exit 1
 +fi
 +exit 0
-Submodule libs/sst/sst-plugininfra contains modified content
 diff --git a/libs/sst/sst-plugininfra/src/misc_linux.cpp b/libs/sst/sst-plugininfra/src/misc_linux.cpp
 index a9b5524..4fdd398 100644
 --- a/libs/sst/sst-plugininfra/src/misc_linux.cpp
@@ -150,7 +149,7 @@ index a9b5524..4fdd398 100644
  
  std::string getLastSystemError() { return std::string(strerror(errno)); }
 diff --git a/libs/sst/sst-plugininfra/src/paths_linux.cpp b/libs/sst/sst-plugininfra/src/paths_linux.cpp
-index 9e37e5e..1943187 100644
+index 65d2c7f..74c9622 100644
 --- a/libs/sst/sst-plugininfra/src/paths_linux.cpp
 +++ b/libs/sst/sst-plugininfra/src/paths_linux.cpp
 @@ -28,10 +28,14 @@ namespace paths
@@ -168,20 +167,32 @@ index 9e37e5e..1943187 100644
  }
  
  fs::path sharedLibraryBinaryPath()
-diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 6a42db1..f1bfe7f 100644
---- a/src/CMakeLists.txt
-+++ b/src/CMakeLists.txt
-@@ -186,3 +186,4 @@ endif()
- if(NOT CMAKE_CROSSCOMPILING AND NOT SURGE_SKIP_JUCE_FOR_RACK)
-   include(cmake/pluginval.cmake)
- endif()
-+
+diff --git a/src/cmake/lib.cmake b/src/cmake/lib.cmake
+index 42416ed..3547a39 100644
+--- a/src/cmake/lib.cmake
++++ b/src/cmake/lib.cmake
+@@ -12,13 +12,14 @@ function(surge_juce_package target product_name)
+   foreach(format ${SURGE_JUCE_FORMATS})
+     add_dependencies(${pkg_target} ${target}_${format})
+     # Hide symbols absorbed from static archives such as LuaJIT and zstd
+-    if(UNIX AND NOT APPLE AND TARGET ${target}_${format})
++    # (not on Android: JNI_OnLoad() and the AAP entry points are in the JUCE shared code archive)
++    if(UNIX AND NOT APPLE AND NOT ANDROID AND TARGET ${target}_${format})
+       target_link_options(${target}_${format} PRIVATE -Wl,--exclude-libs,ALL)
+     endif()
+   endforeach()
+   if(TARGET ${target}_CLAP)
+     add_dependencies(${pkg_target} ${target}_CLAP)
+-    if(UNIX AND NOT APPLE)
++    if(UNIX AND NOT APPLE AND NOT ANDROID)
+       target_link_options(${target}_CLAP PRIVATE -Wl,--exclude-libs,ALL)
+     endif()
+   endif()
 diff --git a/src/common/CMakeLists.txt b/src/common/CMakeLists.txt
-index 846189cc..32b90235 100644
+index ccd6fd3..79d12f3 100644
 --- a/src/common/CMakeLists.txt
 +++ b/src/common/CMakeLists.txt
-@@ -284,6 +284,9 @@ if(APPLE)
+@@ -286,6 +286,9 @@ if(APPLE)
      "-framework CoreFoundation"
      "-framework Foundation"
    )
@@ -192,10 +203,10 @@ index 846189cc..32b90235 100644
    target_compile_definitions(${PROJECT_NAME} PUBLIC LINUX=1)
  
 diff --git a/src/common/SurgeStorage.cpp b/src/common/SurgeStorage.cpp
-index 1b0bc503..329ae598 100644
+index c1d6de3..66cd74d 100644
 --- a/src/common/SurgeStorage.cpp
 +++ b/src/common/SurgeStorage.cpp
-@@ -216,6 +216,12 @@ SurgeStorage::SurgeStorage(const SurgeStorage::SurgeStorageConfig &config) : oth
+@@ -212,6 +212,14 @@ SurgeStorage::SurgeStorage(const SurgeStorage::SurgeStorageConfig &config) : oth
      // These are how I test a broken windows install for documents
      // userDataPath = fs::path{"/good/luck/bozo"};
      // userDataPath = fs::path{"/usr/sbin"};
@@ -204,35 +215,37 @@ index 1b0bc503..329ae598 100644
 +        datapath = sst::plugininfra::paths::homePath() / "Documents" / sxt;
 +    else
 +        datapath = fs::path{suppliedDataPath};
-+    userDataPath = sst::plugininfra::paths::homePath() / "Documents" / sxt;
++    // It may have been already set by getOverridenUserPath().
++    if (userDataPath.empty())
++        userDataPath = sst::plugininfra::paths::homePath() / "Documents" / sxt;
  #elif LINUX
      const auto installPath = sst::plugininfra::paths::sharedLibraryBinaryPath().parent_path();
  
 diff --git a/src/surge-fx/CMakeLists.txt b/src/surge-fx/CMakeLists.txt
-index d00389c..31fd24a 100644
+index 48bf406..0cdffb0 100644
 --- a/src/surge-fx/CMakeLists.txt
 +++ b/src/surge-fx/CMakeLists.txt
-@@ -97,3 +97,5 @@ if(SURGE_BUILD_CLAP)
+@@ -95,3 +95,5 @@ if(SURGE_BUILD_CLAP)
  endif()
  
  surge_juce_package(${PROJECT_NAME} "Surge XT Effects")
 +
 +aap_juce_plugin(TARGET ${PROJECT_NAME})
 diff --git a/src/surge-xt/CMakeLists.txt b/src/surge-xt/CMakeLists.txt
-index 3c23c11..99a53d6 100644
+index b64574d..f517d9d 100644
 --- a/src/surge-xt/CMakeLists.txt
 +++ b/src/surge-xt/CMakeLists.txt
-@@ -268,3 +268,5 @@ surge_juce_package(${PROJECT_NAME} "Surge XT")
- if (${SURGE_BUILD_TESTRUNNER})
+@@ -275,3 +275,5 @@ surge_juce_package(${PROJECT_NAME} "Surge XT")
+ if(${SURGE_BUILD_TESTRUNNER})
    add_subdirectory(xt-tests)
  endif()
 +
 +aap_juce_plugin(TARGET ${PROJECT_NAME})
 diff --git a/src/surge-xt/gui/SurgeGUIEditor.cpp b/src/surge-xt/gui/SurgeGUIEditor.cpp
-index c2fa86e4..47b23924 100644
+index c526d51..234c19f 100644
 --- a/src/surge-xt/gui/SurgeGUIEditor.cpp
 +++ b/src/surge-xt/gui/SurgeGUIEditor.cpp
-@@ -2827,6 +2827,9 @@ juce::PopupMenu::Options SurgeGUIEditor::popupMenuOptions(const juce::Point<int>
+@@ -2980,6 +2980,9 @@ juce::PopupMenu::Options SurgeGUIEditor::popupMenuOptions(const juce::Point<int>
  {
      auto o = juce::PopupMenu::Options();
      o = o.withTargetComponent(juceEditor);
@@ -243,7 +256,7 @@ index c2fa86e4..47b23924 100644
      {
          auto r = juce::Rectangle<int>().withWidth(1).withHeight(1).withPosition(
 diff --git a/src/surge-xt/gui/SurgeJUCELookAndFeel.cpp b/src/surge-xt/gui/SurgeJUCELookAndFeel.cpp
-index 8cfc9465..39929533 100644
+index d4f4692..6162031 100644
 --- a/src/surge-xt/gui/SurgeJUCELookAndFeel.cpp
 +++ b/src/surge-xt/gui/SurgeJUCELookAndFeel.cpp
 @@ -489,6 +489,15 @@ void SurgeJUCELookAndFeel::drawPopupMenuSectionHeaderWithOptions(Graphics &graph
@@ -259,11 +272,11 @@ index 8cfc9465..39929533 100644
 +    return options;
 +}
 +
- void SurgeJUCELookAndFeel::drawToggleButton(Graphics &g, ToggleButton &button,
-                                             bool shouldDrawButtonAsHighlighted,
-                                             bool shouldDrawButtonAsDown)
+ // The standalone Audio/MIDI Settings dialog is built by JUCE's standalone wrapper, and its
+ // background is hardcoded dark in onSkinChanged() rather than skinned, so its tickboxes must not
+ // take their base color from the skin. The device lists place their buttons inside the selector,
 diff --git a/src/surge-xt/gui/SurgeJUCELookAndFeel.h b/src/surge-xt/gui/SurgeJUCELookAndFeel.h
-index 26e4d7bc..04b2fd15 100644
+index 26e4d7b..04b2fd1 100644
 --- a/src/surge-xt/gui/SurgeJUCELookAndFeel.h
 +++ b/src/surge-xt/gui/SurgeJUCELookAndFeel.h
 @@ -71,6 +71,9 @@ class SurgeJUCELookAndFeel : public juce::LookAndFeel_V4, public Surge::GUI::Ski
@@ -277,10 +290,10 @@ index 26e4d7bc..04b2fd15 100644
  
      void drawToggleButton(juce::Graphics &g, juce::ToggleButton &b,
 diff --git a/src/surge-xt/gui/widgets/XMLConfiguredMenus.cpp b/src/surge-xt/gui/widgets/XMLConfiguredMenus.cpp
-index bb309750..209d7d1e 100644
+index 76c4bb2..4ebe9d4 100644
 --- a/src/surge-xt/gui/widgets/XMLConfiguredMenus.cpp
 +++ b/src/surge-xt/gui/widgets/XMLConfiguredMenus.cpp
-@@ -612,7 +612,14 @@ template <typename T> struct XMLMenuAH : public juce::AccessibilityHandler
+@@ -676,7 +676,14 @@ template <typename T> struct XMLMenuAH : public juce::AccessibilityHandler
  
      {
      }
@@ -297,13 +310,12 @@ index bb309750..209d7d1e 100644
      T *comp;
      JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(XMLMenuAH);
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index c6f78a6..d68b076 100644
+index f271c41..3d959c2 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -1,5 +1,10 @@
  # vi:set sw=2 et:
--cmake_minimum_required(VERSION 3.15)
-+cmake_minimum_required(VERSION 3.22)
+ cmake_minimum_required(VERSION 3.22)
 +
 +get_filename_component(app_source "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
 +add_subdirectory("${app_source}/../aap-juce" "${CMAKE_CURRENT_BINARY_DIR}/aap-juce" EXCLUDE_FROM_ALL)
